@@ -1,6 +1,10 @@
 #include <RSDK/Core/RetroEngine.hpp>
 #include <main.hpp>
 #include <pthread.h>
+#include <dlfcn.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 bool32 launched = false;
 pthread_t mainthread;
@@ -18,6 +22,7 @@ jmethodID showLoading = { 0 };
 jmethodID hideLoading = { 0 };
 jmethodID setLoading = { 0 };
 jmethodID setPixSize = { 0 };
+jmethodID setVirtualControls = { 0 };
 
 #if RETRO_USE_MOD_LOADER
 jmethodID fsExists      = { 0 };
@@ -205,6 +210,12 @@ JNIEXPORT void JNICALL jnifunc(nativeOnTouch, RSDK, jint finger, jint action, jf
     }
 }
 
+JNIEXPORT void JNICALL jnifunc(nativeSetVirtualInput, RSDK, jint mask)
+{
+    // called from the Android UI thread; the engine thread picks the value up in InputDeviceVirtual::UpdateInput
+    SKU::SetVirtualInputMask((int32)mask);
+}
+
 JNIEXPORT jbyteArray JNICALL jnifunc(nativeLoadFile, RSDK, jstring file) {
     const char* path = env->GetStringUTFChars(file, NULL);
     FileInfo info;
@@ -220,6 +231,59 @@ JNIEXPORT jbyteArray JNICALL jnifunc(nativeLoadFile, RSDK, jstring file) {
     }
     env->ReleaseStringUTFChars(file, path);
     return NULL;
+}
+
+void SetVirtualControlsVisible(bool visible)
+{
+    auto *jni = GetJNISetup();
+    if (!setVirtualControls)
+        return;
+    jni->env->CallVoidMethod(jni->thiz, setVirtualControls, (jboolean)(visible ? JNI_TRUE : JNI_FALSE));
+}
+
+void *AndroidLoadExternalLibrary(const char *relPath)
+{
+    if (!relPath || !relPath[0] || !app || !app->activity->internalDataPath)
+        return NULL;
+
+    FileIO *in = fOpen(relPath, "rb");
+    if (!in)
+        return NULL; // doesn't exist in the data folder
+
+    std::string dir = std::string(app->activity->internalDataPath) + "/modlibs";
+    mkdir(dir.c_str(), 0700);
+
+    // flatten the relative path so every mod library gets its own file
+    std::string name = relPath;
+    for (char &c : name) {
+        if (c == '/' || c == '\\')
+            c = '_';
+    }
+    std::string out = dir + "/" + name;
+
+    // a previous copy is read-only (see chmod below), so remove it first
+    unlink(out.c_str());
+
+    FILE *dst = fopen(out.c_str(), "wb");
+    if (!dst) {
+        fclose(in);
+        PrintLog(PRINT_ERROR, "[MOD] couldn't create %s", out.c_str());
+        return NULL;
+    }
+
+    char buffer[0x10000];
+    size_t read;
+    while ((read = fread(buffer, 1, sizeof(buffer), in)) > 0) fwrite(buffer, 1, read, dst);
+    fclose(in);
+    fclose(dst);
+
+    // Android 14+ refuses to load dynamic code from writable files
+    chmod(out.c_str(), 0400);
+
+    void *handle = dlopen(out.c_str(), RTLD_LOCAL | RTLD_LAZY);
+    if (!handle)
+        PrintLog(PRINT_ERROR, "[MOD] couldn't load %s (wrong ABI or engine version?): %s", relPath, dlerror());
+    return handle;
 }
 
 void ShowLoadingIcon() {

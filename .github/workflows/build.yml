@@ -1,6 +1,7 @@
 name: Build RSDKv5 + U
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - android/**
@@ -12,6 +13,7 @@ on:
       - CMakeLists.txt
     branches:
       - master
+      - android-touch-controls
 
 env:
   GENERAL_FLAGS: "-DRETRO_DISABLE_PLUS=ON -DCMAKE_BUILD_TYPE=Release"
@@ -168,7 +170,7 @@ jobs:
           mkdir -p artifacts/mods/GLShaders/Data/Shaders
           cp -r RSDKv5/Shaders/OGL artifacts/mods/GLShaders/Data/Shaders
           printf "Name=GLShaders\nDescription=OGLShaders\nAuthor=Ducky\nVersion=1.0.0\nTargetVersion=-1\n" > artifacts/mods/GLShaders/mod.ini
-          printf "[Mods]\nMTC=y\nUWM=y\nGLShaders=y\n" > artifacts/mods/modconfig.ini
+          printf "[Mods]\nMTC=n\nUWM=y\nGLShaders=y\n" > artifacts/mods/modconfig.ini
       # HACK: Remove RSDKv5 symlink in Mania to prevent warning in post checkout cleanup
       - name: Cleanup
         run: rm $PWD/Sonic-Mania-Decompilation/dependencies/RSDKv5

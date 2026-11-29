@@ -1,5 +1,9 @@
 add_library(RetroEngine SHARED ${RETRO_FILES} dependencies/android/androidHelpers.cpp)
 
+# Android Studio's "debug" variant compiles with -O0, which is far too slow for the software renderer.
+# Always optimise the engine so debug builds are still playable (release keeps the toolchain defaults).
+target_compile_options(RetroEngine PRIVATE $<$<CONFIG:Debug>:-O2>)
+
 set(DEP_PATH android)
 set(RETRO_SUBSYSTEM "OGL")
 set(RETRO_OUTPUT_NAME "RetroEngine")

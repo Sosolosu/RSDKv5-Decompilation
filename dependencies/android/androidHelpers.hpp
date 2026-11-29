@@ -29,6 +29,7 @@ extern jmethodID showLoading;
 extern jmethodID hideLoading;
 extern jmethodID setLoading;
 extern jmethodID setPixSize;
+extern jmethodID setVirtualControls;
 
 class GameActivity;
 class GameActivityKeyEvent;
@@ -39,6 +40,7 @@ class GameActivityKeyEvent;
 
 extern "C" JNIEXPORT void JNICALL jnifunc(nativeOnTouch, RSDK, jint finger, jint action, jfloat x, jfloat y);
 extern "C" JNIEXPORT jbyteArray JNICALL jnifunc(nativeLoadFile, RSDK, jstring file);
+extern "C" JNIEXPORT void JNICALL jnifunc(nativeSetVirtualInput, RSDK, jint mask);
 
 void AndroidCommandCallback(android_app *app, int32 cmd);
 bool AndroidKeyDownCallback(GameActivity *activity, const GameActivityKeyEvent *event);
@@ -47,5 +49,12 @@ bool AndroidKeyUpCallback(GameActivity *activity, const GameActivityKeyEvent *ev
 void ShowLoadingIcon();
 void HideLoadingIcon();
 void SetLoadingIcon();
+
+// shows/hides the on-screen controller overlay (TouchControlsView.java)
+void SetVirtualControlsVisible(bool visible);
+
+// Copies a native mod library out of the (SAF) data folder into app-private storage and dlopens it.
+// relPath is relative to the data folder, e.g. "mods/MyMod/libMyMod.so". Returns NULL on failure.
+void *AndroidLoadExternalLibrary(const char *relPath);
 
 #endif // ANDROID_ANDROIDHELPERS_H

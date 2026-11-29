@@ -57,6 +57,8 @@ void android_main(struct android_app *ap)
 
     setPixSize = jni->env->GetMethodID(jni->clazz, "setPixSize", "(II)V");
 
+    setVirtualControls = jni->env->GetMethodID(jni->clazz, "setVirtualControlsVisible", "(Z)V");
+
 #if RETRO_USE_MOD_LOADER
     fsExists      = jni->env->GetMethodID(jni->clazz, "fsExists", "([B)Z");
     fsIsDir       = jni->env->GetMethodID(jni->clazz, "fsIsDir", "([B)Z");

@@ -54,6 +54,7 @@ public class RSDK extends GameActivity {
     private static ContentProviderClient cpc = null;
 
     private LoadingIcon loadingIcon;
+    private TouchControlsView controlsView;
 
     public int pixWidth;
     public int pixHeight;
@@ -123,6 +124,10 @@ public class RSDK extends GameActivity {
         }
 
         loadingIcon = new LoadingIcon(this, this);
+
+        // on-screen gamepad; the engine shows it (setVirtualControlsVisible) only while no physical controller is connected
+        controlsView = new TouchControlsView(this);
+        controlsView.setVisibility(View.GONE);
         super.onCreate(savedInstanceState);
     }
 
@@ -133,6 +138,8 @@ public class RSDK extends GameActivity {
         this.contentViewId = ViewCompat.generateViewId();
         frameLayout.setId(this.contentViewId);
         frameLayout.addView(this.mSurfaceView);
+        frameLayout.addView(controlsView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         frameLayout.addView(loadingIcon);
         this.setContentView(frameLayout);
         frameLayout.requestFocus();
@@ -167,10 +174,15 @@ public class RSDK extends GameActivity {
         int action = event.getActionMasked();
         int i = -1;
 
+        // pointers that started on the on-screen controls are handled there and never reach the engine's touch input
+        final long consumed = controlsView != null ? controlsView.process(event) : 0;
+
         switch (action) {
             case MotionEvent.ACTION_MOVE:
                 for (i = 0; i < pointerCount; i++) {
                     int finger = event.getPointerId(i);
+                    if (isConsumed(consumed, finger))
+                        continue;
                     float x = event.getX(i) / mSurfaceView.getWidth();
                     float y = event.getY(i) / mSurfaceView.getHeight();
 
@@ -191,6 +203,8 @@ public class RSDK extends GameActivity {
                 }
 
                 int finger = event.getPointerId(i);
+                if (isConsumed(consumed, finger))
+                    break;
                 float x = event.getX(i) / mSurfaceView.getWidth();
                 float y = event.getY(i) / mSurfaceView.getHeight();
 
@@ -201,6 +215,8 @@ public class RSDK extends GameActivity {
             case MotionEvent.ACTION_CANCEL:
                 for (i = 0; i < pointerCount; i++) {
                     int finger = event.getPointerId(i);
+                    if (isConsumed(consumed, finger))
+                        continue;
                     float x = event.getX(i) / mSurfaceView.getWidth();
                     float y = event.getY(i) / mSurfaceView.getHeight();
 
@@ -215,6 +231,29 @@ public class RSDK extends GameActivity {
         return true;
     }
 
+    private static boolean isConsumed(long consumed, int pointerId) {
+        return pointerId >= 0 && pointerId < 64 && ((consumed >> pointerId) & 1L) != 0;
+    }
+
+    @Override
+    protected void onPause() {
+        // don't leave a button stuck down if the app goes to the background mid-touch
+        if (controlsView != null)
+            controlsView.reset();
+        super.onPause();
+    }
+
+    // called from the engine (androidHelpers.cpp) when the on-screen pad is registered/removed
+    public void setVirtualControlsVisible(final boolean visible) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (controlsView != null)
+                    controlsView.setVisibility(visible ? View.VISIBLE : View.GONE);
+            }
+        });
+    }
+
     public void setLoadingIcon(byte[] waitSpinner) throws IOException {
         loadingIcon.loadAnimationFiles(waitSpinner);
     }
@@ -223,6 +262,7 @@ public class RSDK extends GameActivity {
 
     public static native byte[] nativeLoadFile(String file);
     public static native void nativeOnTouch(int fingerID, int action, float x, float y);
+    public static native void nativeSetVirtualInput(int mask);
 
     public int getFD(byte[] file, byte mode) {
         String filepath = new String(file);

@@ -1,6 +1,144 @@
+#include <atomic>
+
 using namespace RSDK;
 
 uint64_t connectedAxis = 0;
+
+// ---------------------------------------------------------------------------
+// On-screen (virtual) gamepad
+// ---------------------------------------------------------------------------
+// The overlay lives in Java (TouchControlsView) and calls SetVirtualInputMask from the UI thread,
+// the engine thread reads it once per frame in InputDeviceVirtual::UpdateInput.
+static std::atomic<int32> virtualInputMask(0);
+static bool32 virtualDeviceInitialized = false; // set after the first Paddleboat update
+
+static uint32 GetVirtualDeviceID()
+{
+    static uint32 id = 0;
+    if (!id) {
+        char idBuffer[0x20];
+        sprintf_s(idBuffer, sizeof(idBuffer), "%s", "PDBVirtualPad");
+        GenerateHashCRC(&id, idBuffer);
+    }
+    return id;
+}
+
+// true if any engine input device other than the on-screen pad is registered (i.e. a real gamepad)
+static bool32 HasPhysicalInputDevice()
+{
+    for (int32 i = 0; i < inputDeviceCount; ++i) {
+        if (inputDeviceList[i] && inputDeviceList[i]->active && inputDeviceList[i]->id != GetVirtualDeviceID())
+            return true;
+    }
+    return false;
+}
+
+// Frees every player slot bound to the given device id so the engine auto-assigns it to whatever device is available next
+// (otherwise the slot would keep pointing at a removed device and player 1 would have no input)
+static void ReleaseInputSlots(uint32 deviceID)
+{
+    for (int32 i = 0; i < PLAYER_COUNT; ++i) {
+        if (inputSlots[i] == (int32)deviceID) {
+            inputSlots[i]       = INPUT_AUTOASSIGN;
+            inputSlotDevices[i] = NULL;
+        }
+    }
+}
+
+void RSDK::SKU::SetVirtualInputMask(int32 mask) { virtualInputMask.store(mask, std::memory_order_relaxed); }
+
+void RSDK::SKU::InputDeviceVirtual::UpdateInput()
+{
+    int32 mask    = virtualInputMask.load(std::memory_order_relaxed);
+    int32 pressed = mask & ~this->prevButtons; // buttons that went down this frame
+    this->prevButtons = mask;
+    this->buttons     = mask;
+
+    if (pressed)
+        this->inactiveTimer[0] = 0;
+    else
+        ++this->inactiveTimer[0];
+
+    if (pressed & (VIRTUAL_A | VIRTUAL_START))
+        this->inactiveTimer[1] = 0;
+    else
+        ++this->inactiveTimer[1];
+
+    this->anyPress = pressed != 0;
+
+    this->ProcessInput(CONT_ANY);
+}
+
+void RSDK::SKU::InputDeviceVirtual::ProcessInput(int32 controllerID)
+{
+    controller[controllerID].keyUp.press |= (this->buttons & VIRTUAL_UP) != 0;
+    controller[controllerID].keyDown.press |= (this->buttons & VIRTUAL_DOWN) != 0;
+    controller[controllerID].keyLeft.press |= (this->buttons & VIRTUAL_LEFT) != 0;
+    controller[controllerID].keyRight.press |= (this->buttons & VIRTUAL_RIGHT) != 0;
+    controller[controllerID].keyA.press |= (this->buttons & VIRTUAL_A) != 0;
+    controller[controllerID].keyB.press |= (this->buttons & VIRTUAL_B) != 0;
+    controller[controllerID].keyX.press |= (this->buttons & VIRTUAL_X) != 0;
+    controller[controllerID].keyY.press |= (this->buttons & VIRTUAL_Y) != 0;
+    controller[controllerID].keyStart.press |= (this->buttons & VIRTUAL_START) != 0;
+}
+
+void RSDK::SKU::InputDeviceVirtual::CloseDevice()
+{
+    this->active     = false;
+    this->isAssigned = false;
+    this->buttons     = 0;
+    this->prevButtons = 0;
+}
+
+RSDK::SKU::InputDeviceVirtual *RSDK::SKU::InitVirtualInputDevice()
+{
+    uint32 id = GetVirtualDeviceID();
+
+    // already registered
+    InputDevice *existing = InputDeviceFromID(id);
+    if (existing)
+        return (InputDeviceVirtual *)existing;
+
+    if (inputDeviceCount >= INPUTDEVICE_COUNT)
+        return NULL;
+
+    if (inputDeviceList[inputDeviceCount] && inputDeviceList[inputDeviceCount]->active)
+        return NULL;
+
+    if (inputDeviceList[inputDeviceCount])
+        delete inputDeviceList[inputDeviceCount];
+
+    inputDeviceList[inputDeviceCount] = new InputDeviceVirtual();
+
+    InputDeviceVirtual *device = (InputDeviceVirtual *)inputDeviceList[inputDeviceCount];
+
+    device->active      = true;
+    device->disabled    = false;
+    device->gamepadType = (DEVICE_API_PDBOAT << 16) | (DEVICE_TYPE_CONTROLLER << 8) | (DEVICE_XBOX << 0);
+    device->id          = id;
+
+    for (int32 i = 0; i < PLAYER_COUNT; ++i) {
+        if (inputSlots[i] == id) {
+            inputSlotDevices[i] = device;
+            device->isAssigned  = true;
+        }
+    }
+
+    inputDeviceCount++;
+
+    SetVirtualControlsVisible(true);
+    return device;
+}
+
+void RSDK::SKU::RemoveVirtualInputDevice()
+{
+    InputDevice *device = InputDeviceFromID(GetVirtualDeviceID());
+    if (device)
+        RemoveInputDevice(device);
+
+    virtualInputMask.store(0, std::memory_order_relaxed);
+    SetVirtualControlsVisible(false);
+}
 
 void RSDK::SKU::InputDevicePaddleboat::UpdateInput()
 {
@@ -226,16 +364,35 @@ void RSDK::SKU::PaddleboatStatusCallback(const int32 jid, const Paddleboat_Contr
 
     PrintLog(PRINT_NORMAL, "callback %d %s", status, idBuffer);
 
-    if (status == PADDLEBOAT_CONTROLLER_JUST_CONNECTED)
+    if (status == PADDLEBOAT_CONTROLLER_JUST_CONNECTED) {
+        // a real controller wins over the on-screen one
+        ReleaseInputSlots(GetVirtualDeviceID());
+        SKU::RemoveVirtualInputDevice();
         SKU::InitPaddleboatInputDevice(hash, jid);
-    else
+    }
+    else {
         RemoveInputDevice(InputDeviceFromID(hash));
+
+        // last physical controller gone -> bring the on-screen controls back and hand them the freed slots
+        if (virtualDeviceInitialized && !HasPhysicalInputDevice()) {
+            ReleaseInputSlots(hash);
+            SKU::InitVirtualInputDevice();
+        }
+    }
 }
 
 void RSDK::SKU::ProcessPaddleboatInputDevices()
 {
     // connect/disconnect controllers
     Paddleboat_update(GetJNISetup()->env);
+
+    // the first update reports controllers that were already connected at launch, so only now do we
+    // know whether the on-screen controls are needed (avoids a "controller disconnected" flash for pad users)
+    if (!virtualDeviceInitialized) {
+        virtualDeviceInitialized = true;
+        if (!HasPhysicalInputDevice())
+            SKU::InitVirtualInputDevice();
+    }
 }
 
 void RSDK::SKU::InitPaddleboatInputAPI()

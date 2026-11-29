@@ -449,7 +449,9 @@ public:
         ret = (Handle)LoadLibraryA(path.c_str());
 #else
 #if RETRO_PLATFORM == RETRO_ANDROID
-        // path should only load local libs
+        const std::string modFilePath = path; // keep the folder, used for the external fallback below
+
+        // libraries bundled in the APK are loaded by bare name
         if (path.find_last_of('/') != std::string::npos)
             path = path.substr(path.find_last_of('/') + 1);
         path = "lib" + path;
@@ -463,6 +465,11 @@ public:
             ret = (Handle)dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
         }
 #endif // ! RETRO_PLATFORM != SWITCH
+#if RETRO_PLATFORM == RETRO_ANDROID
+        // not bundled in the APK: try the mod's own library from its folder in the data directory
+        if (!ret)
+            ret = (Handle)AndroidLoadExternalLibrary(modFilePath.c_str());
+#endif // ! RETRO_PLATFORM == ANDROID
 #endif // ! RETRO_PLATFORM == WIN
         return ret;
     }
